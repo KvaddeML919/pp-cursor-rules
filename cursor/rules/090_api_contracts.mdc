@@ -1,0 +1,245 @@
+---
+description: API contract standards and backward compatibility rules for Payment Platform
+globs: [
+  "**/src/main/java/com/moneylion/paymentplatform/transfer/api/**/*.java"
+]
+alwaysApply: false
+---
+
+## API Contract Philosophy
+
+Payment Platform exposes REST APIs to internal MoneyLion services. These APIs are contracts that must be stable, well-documented, and backward compatible.
+
+### Core Principles
+
+1. **Backward Compatibility**: Never break existing API contracts without explicit approval.
+2. **Callback Contracts**: Callback payloads are critical contracts with consumers.
+3. **Documentation**: All endpoints must have OpenAPI/Swagger documentation.
+4. **Validation**: Validate all inputs at the API boundary.
+5. **Consistent Error Responses**: Use standardized `ResultCode` format.
+
+## API Structure
+
+### Controller Layer
+
+- **Package**: `api.transfer.controller`, `api.transferauthorization.controller`, `api.webhook.controller`
+- **Responsibility**: HTTP request/response handling only
+- **No business logic**: Delegate to services or send commands
+
+### DTO Layer
+
+- **Package**: `api.*.dto`
+- **Responsibility**: Request and response data transfer objects
+- **Immutability**: Prefer immutable DTOs with `@Value` and `@Builder`
+
+## Controller Conventions
+
+### Basic Structure
+
+```java
+@Validated
+@Profile("api")
+@RestController
+public class TransferController {
+    private final Logger logger = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
+    private final CommandGateway commandGateway;
+    
+    @Operation(summary = "Create a transfer", tags = {"Transfer (Commands)"})
+    @ApiResponses({
+        @ApiResponse(responseCode = "200", description = "Transfer created"),
+        @ApiResponse(responseCode = "400", description = "Invalid request"),
+        @ApiResponse(responseCode = "500", description = "Server error")
+    })
+    @PutMapping("/transfer")
+    public CompletableFuture<ResponseEntity<CreateTransferResp>> createTransfer(
+            @Validated @RequestBody CreateTransferReq req,
+            BindingResult result) {
+        // Implementation
+    }
+}
+```
+
+### Key Patterns
+
+1. **Use `@Profile("api")`**: Controllers only active with api profile.
+2. **Async responses**: Return `CompletableFuture<ResponseEntity<T>>` for command operations.
+3. **Validation**: Use `@Validated` and `BindingResult` for input validation.
+4. **Swagger annotations**: `@Operation`, `@ApiResponses`, `@Schema` for documentation.
+5. **Send commands**: Use `commandGateway.send()` for state changes.
+
+## Request Validation
+
+### Bean Validation
+
+```java
+@PutMapping("/transfer")
+public CompletableFuture<ResponseEntity<CreateTransferResp>> createTransfer(
+    @Validated @RequestBody CreateTransferReq req,
+    BindingResult result,
+    @RequestHeader(name = "X-Backdoor-Scenario-Id", required = false) String scenarioId) {
+    
+    if (result.hasErrors()) {
+        FieldError fieldError = result.getFieldErrors().get(0);
+        return CompletableFuture.completedFuture(
+            ResponseEntity.badRequest().body(CreateTransferResp.builder()
+                .result(TransferResultCodes.INVALID_TRANSFER
+                    .withDetailedDescription(fieldError.getDefaultMessage()))
+                .build()));
+    }
+    // Process valid request
+}
+```
+
+### Common Validations
+
+- **@NotNull**, **@NotBlank**: Required fields
+- **@Min**, **@Max**: Numeric range validation
+- **@ValidDate**: Custom date validation
+- **@Validated**: Nested object validation
+
+## Response Structure
+
+### Success Response
+
+```java
+@Value
+@Builder
+public class CreateTransferResp {
+    ResultCode result;
+}
+```
+
+### Response Guidelines
+
+1. **Include ResultCode**: Every response includes a `ResultCode`.
+2. **Use DTOs**: Never return entities or internal objects directly.
+3. **Consistent naming**: Use `Resp` suffix for response DTOs.
+4. **Immutability**: Use `@Value` and `@Builder` from Lombok.
+
+## Error Handling
+
+### ResultCode Pattern
+
+```java
+public class TransferResultCodes {
+    public static final String TRANSFER_CREATED_CODE = "transfer/transfer_created";
+    public static final ResultCode TRANSFER_CREATED = ResultCode.builder()
+        .code(TRANSFER_CREATED_CODE)
+        .description("Transfer created successfully")
+        .build();
+    
+    public static final String INVALID_TRANSFER_CODE = "transfer/invalid_transfer";
+    public static final ResultCode INVALID_TRANSFER = ResultCode.builder()
+        .code(INVALID_TRANSFER_CODE)
+        .description("Invalid transfer request")
+        .build();
+}
+```
+
+### HTTP Status Mapping
+
+- **200 OK**: Successful operations
+- **400 Bad Request**: Validation errors, invalid parameters
+- **404 Not Found**: Resource not found
+- **500 Internal Server Error**: Unexpected errors
+
+## Callback Contract
+
+### Callback Request Structure
+
+```java
+@Value
+@Builder
+public class CallbackReq {
+    String transferId;
+    TransferView transfer;
+    List<TransferStepView> steps;
+}
+```
+
+### Callback Rules
+
+1. **Idempotent**: Consumers should handle duplicate callbacks.
+2. **Retry on failure**: Retry failed callbacks with exponential backoff.
+3. **HTTP 200 = success**: Only 200 response is considered successful.
+4. **Include all context**: Transfer and step details in callback.
+
+## Swagger/OpenAPI Documentation
+
+### Required Annotations
+
+```java
+@Operation(
+    summary = "Create a transfer",
+    tags = {"Transfer (Commands)"},
+    description = "${TransferController.createTransfer.description}",
+    requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(
+        content = @Content(
+            schema = @Schema(implementation = CreateTransferReq.class),
+            examples = {
+                @ExampleObject(
+                    value = "{...}",
+                    summary = "ACH Disbursement",
+                    name = "Transfer funds via ACH"
+                )
+            }
+        )
+    )
+)
+@ApiResponses({
+    @ApiResponse(responseCode = "200", description = "..."),
+    @ApiResponse(responseCode = "400", description = "..."),
+    @ApiResponse(responseCode = "500", description = "...")
+})
+```
+
+### Document Error Codes
+
+Include possible error codes in API response descriptions:
+```java
+@ApiResponse(responseCode = "400",
+    description = "Possible result codes: <br />" +
+        "<ul>" +
+        "<li><code>" + TransferResultCodes.INVALID_TRANSFER_CODE + "</code></li>" +
+        "</ul>")
+```
+
+## Backward Compatible Changes
+
+These do NOT require versioning:
+- Adding new optional parameters
+- Adding new fields to responses
+- Adding new endpoints
+- Adding new enum values (if consumers handle unknown values)
+
+## Breaking Changes (Require Approval)
+
+- Removing fields from responses
+- Changing field types
+- Removing endpoints
+- Changing validation rules (stricter)
+- Changing callback payload structure
+
+## Testing API Contracts
+
+```java
+@WebMvcTest(TransferController.class)
+class TransferControllerTest {
+    @Autowired
+    private MockMvc mockMvc;
+    
+    @MockBean
+    private CommandGateway commandGateway;
+    
+    @Test
+    void createTransfer_withValidRequest_returns200() throws Exception {
+        when(commandGateway.send(any())).thenReturn(CompletableFuture.completedFuture(null));
+        
+        mockMvc.perform(put("/transfer")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(validRequestJson))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.result.code").value(TransferResultCodes.TRANSFER_CREATED_CODE));
+    }
+}
+```

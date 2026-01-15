@@ -1,0 +1,232 @@
+---
+description: Axon Framework patterns and conventions for Payment Platform
+globs: [
+  "**/src/main/java/com/moneylion/paymentplatform/transfer/aggregate/**/*.java",
+  "**/src/main/java/com/moneylion/paymentplatform/transfer/saga/**/*.java",
+  "**/src/main/java/com/moneylion/paymentplatform/transfer/command/**/*.java",
+  "**/src/main/java/com/moneylion/paymentplatform/transfer/event/**/*.java",
+  "**/src/main/java/com/moneylion/paymentplatform/transfer/projection/**/*.java"
+]
+alwaysApply: false
+---
+
+## Axon Framework Overview
+
+Payment Platform uses Axon Framework for Event Sourcing and CQRS. This provides:
+- Complete audit trail via event store
+- Separation of command and query responsibilities
+- Long-running process orchestration via sagas
+- Event-driven architecture
+
+## Aggregate Pattern
+
+### TransferAggregate
+
+The `TransferAggregate` is the central aggregate that:
+- Handles all transfer-related commands
+- Emits events to record state changes
+- Maintains transfer and step state
+
+### Command Handler Pattern
+
+```java
+@Aggregate
+public class TransferAggregate {
+    @AggregateIdentifier
+    private String id;
+    
+    @CommandHandler
+    public TransferAggregate(CreateTransfer cmd) {
+        // Validate command
+        // Emit event
+        apply(TransferCreated.builder()
+            .id(cmd.getId())
+            .steps(stepsWithIds)
+            .build());
+    }
+    
+    @CommandHandler
+    public void handle(ConfirmTransferStepCompletion cmd) {
+        // Business logic
+        apply(TransferStepCompletionConfirmed.builder()
+            .id(cmd.getId())
+            .stepId(cmd.getStepId())
+            .status(cmd.getStatus())
+            .build());
+    }
+}
+```
+
+### Event Sourcing Handler Pattern
+
+```java
+@EventSourcingHandler
+public void on(TransferCreated evt) {
+    this.id = evt.getId();
+    this.steps = evt.getSteps().stream()
+        .map(step -> step.withStatus(TransferStepStatus.CREATED))
+        .collect(Collectors.toList());
+    this.status = TransferStatus.CREATED;
+}
+```
+
+### Aggregate Rules
+
+1. **No external calls**: Aggregates must not make HTTP calls, database queries, or any I/O.
+2. **Pure business logic**: Only validate commands and emit events.
+3. **Immutable events**: Events should be immutable value objects.
+4. **Idempotent handlers**: Event sourcing handlers should be idempotent.
+
+## Saga Pattern
+
+### TransferSaga
+
+The `TransferSaga` orchestrates the transfer workflow:
+- Reacts to events from the aggregate
+- Sends commands to aggregates
+- Queues messages to task workers
+- Handles failover and reversal logic
+
+### Saga Event Handler Pattern
+
+```java
+@Saga
+@Profile("api")
+@Data
+public class TransferSaga {
+    @Autowired
+    private transient CommandGateway commandGateway;
+    
+    @Autowired
+    private transient TransferQueueService queueService;
+    
+    @StartSaga
+    @SagaEventHandler(associationProperty = "id")
+    public void on(TransferCreated evt) {
+        this.transferId = evt.getId();
+        // Queue transfer option selection
+        queueService.queueTransferOptionSelection(...);
+    }
+    
+    @SagaEventHandler(associationProperty = "id")
+    public void on(TransferCompleted evt) {
+        // Queue callback
+        queueService.queueCallback(...);
+        // End saga
+        SagaLifecycle.end();
+    }
+}
+```
+
+### Saga Rules
+
+1. **Profile-controlled**: Sagas run only with `@Profile("api")`.
+2. **Transient dependencies**: Use `transient` for injected dependencies to avoid serialization issues.
+3. **JsonIgnore for non-serializable**: Use `@JsonIgnore` for Logger and other non-serializable fields.
+4. **State serialization**: Saga state is serialized to saga store; ensure all fields are serializable.
+5. **End saga explicitly**: Call `SagaLifecycle.end()` when the process completes.
+
+## Command & Event Design
+
+### Command Conventions
+
+```java
+@Value
+@Builder
+public class CreateTransfer {
+    String id;
+    List<TransferStep> steps;
+    Product product;
+    String callbackUrl;
+    ZonedDateTime acceptedDate;
+    ZonedDateTime effectiveDate;
+    String productPaymentId;
+    String originalTransferId;
+    TransferInitiatedBy initiatedBy;
+}
+```
+
+- Use `@Value` and `@Builder` from Lombok.
+- Include all necessary data for the aggregate to make decisions.
+- Commands are named as imperative verbs: `CreateTransfer`, `ConfirmTransferStepCompletion`.
+
+### Event Conventions
+
+```java
+@Value
+@Builder
+public class TransferCreated {
+    String id;
+    List<TransferStep> steps;
+    Product product;
+    String callbackUrl;
+    ZonedDateTime acceptedDate;
+    ZonedDateTime effectiveDate;
+    String productPaymentId;
+    String originalTransferId;
+    TransferInitiatedBy initiatedBy;
+    Instant timestamp;
+}
+```
+
+- Events are named as past-tense verbs: `TransferCreated`, `TransferStepCompletionConfirmed`.
+- Include `timestamp` for when the event occurred.
+- Events are immutable records of what happened.
+
+## Event Upcasting
+
+- Package: `eventupcaster/`
+- Use upcasters when event schemas change.
+- Maintain backward compatibility with existing events.
+
+## Projection Pattern
+
+```java
+@Component
+public class TransferProjection {
+    @EventHandler
+    public void on(TransferCreated evt) {
+        // Update read model
+    }
+}
+```
+
+- Projections build read models from events.
+- Can be rebuilt by replaying events.
+- Separate from command handling.
+
+## Sending Commands
+
+### From Controllers
+
+```java
+return commandGateway.send(CreateTransfer.builder()
+        .id(transferId)
+        .steps(steps)
+        .build())
+    .thenApply(t -> ResponseEntity.ok(response))
+    .exceptionally(e -> ResponseEntity.status(500).body(errorResponse));
+```
+
+### From Sagas
+
+```java
+commandGateway.send(ConfirmTransferStepCompletion.builder()
+        .id(this.transferId)
+        .stepId(stepId)
+        .status(TransferStepStatus.SETTLED)
+        .build())
+    .whenComplete((done, e) -> {
+        if (e != null) {
+            logger.warn("action", "command_failed", ...);
+        }
+    });
+```
+
+## Best Practices
+
+1. **Keep aggregates small**: Focus on a single bounded context.
+2. **Avoid blocking in sagas**: Use async patterns for external calls.
+3. **Use event scheduling**: For time-based events like `AchTransferSettledExpired`.
+4. **Log at boundaries**: Log when entering/exiting command handlers and event handlers.
+5. **Test with fixtures**: Use Axon's test fixtures for aggregate and saga testing.

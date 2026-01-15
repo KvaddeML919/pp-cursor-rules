@@ -1,0 +1,107 @@
+---
+description: Domain concepts and terminology for the Payment Platform service.
+globs: [
+  "**/src/main/java/com/moneylion/paymentplatform/**/*.java",
+  "**/src/main/resources/db/**/*.sql",
+  "**/src/main/resources/application*.properties"
+]
+alwaysApply: false
+---
+
+## Core Domain Concepts
+
+### Transfer
+- The central aggregate representing a money movement request.
+- Identified by a unique `transferId` (UUID).
+- Contains one or more `TransferStep`s that execute sequentially.
+- Has lifecycle statuses: `CREATED`, `SETTLED`, `ERROR`.
+
+### TransferStep
+- A single leg of a transfer (e.g., debit from user, credit to MoneyLion).
+- Identified by `stepId` (UUID).
+- Has its own lifecycle: `CREATED` → `TRANSFER_OPTION_SELECTED` → `INITIATED` → `SETTLED`/`ERROR`/`CANCELED`.
+- Can be reversed if settled (`REVERSAL_SETTLED`).
+
+### Product
+- The MoneyLion product initiating the transfer.
+- Values: `LOAN`, `INSTACASH`, `MEMBERSHIP`, `ROARMONEY`, `CRYPTO`, `WALLET`, `OVERTIME`, `REFERRAL`, `REWARD`, `WOW_MEMBERSHIP`, `HALFTIME`.
+- Determines routing rules and house account mappings.
+
+### ProcessorType
+- The payment method category.
+- Values: `ACH`, `DEBIT_CARD`, `CREDIT_CARD`, `DDA`, `INVESTMENT`, `CRYPTO`, `RTP`, `APPLE_PAY`, `GOOGLE_PAY`.
+
+### Processor
+- The specific payment processor implementation.
+- Card processors: `CHECKOUT_CARD`, `PAYLIANCE_CARD`, `WELLS_FARGO_CARD`, `SVB_CARD`, `TABAPAY_CARD`, `VGS_CARD`.
+- ACH processors: `PAYLIANCE`, `WELLS_FARGO`.
+- Internal processors: `GALILEO_DDA`, `WEALTH`, `ZERO_HASH`.
+- RTP processors: `TABAPAY_RTP`, `WELLS_FARGO_RTP`.
+
+### TransferOption
+- A specific routing choice for a transfer step.
+- Contains: `processor`, `sourceFundOptionId`, `destinationFundOptionId`, `processorMetadata`.
+- Multiple options enable failover routing.
+
+### FundOption
+- A user's payment instrument (bank account, card, DDA account, investment account).
+- Identified by `fundOptionId` from the Wallet service.
+- Has types: `BANK`, `CARD`, `DDA`, `INVESTMENT`, `CRYPTO`.
+
+### House Account
+- MoneyLion's internal accounts at various processors.
+- Mapped by product and processor in `ProcessorToHouseAccountFundIdMap`.
+
+## Transfer Lifecycle
+
+### 1. Transfer Creation
+```
+API Request → CreateTransfer Command → TransferAggregate → TransferCreated Event → TransferSaga
+```
+
+### 2. Transfer Option Selection
+```
+TransferSaga → Queue TransferOptionSelection → Validate/Select Options → ConfirmTransferOptions Command → TransferOptionsConfirmed Event
+```
+
+### 3. Step Execution
+```
+TransferSaga → Queue Step Message → Task Worker → External Processor → ConfirmTransferStepCompletion Command → TransferStepCompletionConfirmed Event
+```
+
+### 4. Multi-Step Orchestration
+```
+Step 1 Settled → TransferSaga initiates Step 2 → ... → All Steps Settled → CompleteTransfer Command → TransferCompleted Event
+```
+
+### 5. Error Handling & Failover
+```
+Step Error → Check Failover Options → Re-route to alternate processor OR Reverse previous steps OR Complete with Error
+```
+
+### 6. Callback
+```
+TransferCompleted Event → TransferSaga → Queue Callback → Callback Task Worker → Notify Consumer
+```
+
+## Key Identifiers
+
+- **transferId**: Unique identifier for the entire transfer (UUID).
+- **stepId**: Unique identifier for a transfer step (UUID).
+- **productPaymentId**: Consumer's reference ID for the payment.
+- **externalUniqueTransactionId**: ID assigned by external processor.
+- **externalBatchId**: Batch ID for ACH file processing.
+- **externalTraceId**: Trace ID from external processor.
+- **userId**: MoneyLion user ID (MongoDB ObjectId string).
+- **fundOptionId**: Wallet service fund option ID.
+
+## Domain-Specific Guidance for Cursor
+
+- When modifying transfer logic:
+  - Preserve the semantics of identifiers across the flow.
+  - Ensure step status transitions follow the defined lifecycle.
+  - Keep traceability (transferId, stepId) in all log statements.
+- When adding new features:
+  - Reuse existing domain enums (`Product`, `Processor`, `ProcessorType`).
+  - Ensure new DB changes are expressed via Flyway migrations under `src/main/resources/db/migration/`.
+  - Update processor routing configuration if adding new processors.

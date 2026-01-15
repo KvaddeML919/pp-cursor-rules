@@ -1,0 +1,252 @@
+---
+description: Error handling patterns using Vavr Either for Payment Platform
+globs: [
+  "**/src/main/java/com/moneylion/paymentplatform/**/*.java"
+]
+alwaysApply: false
+---
+
+## Error Handling Philosophy
+
+Payment Platform uses Vavr's `Either<ResultCode, T>` for error handling instead of exceptions. This provides:
+- Explicit error handling at compile time
+- Clear separation of success and failure paths
+- Composable error handling with functional patterns
+- No hidden control flow via exceptions
+
+## Either Pattern
+
+### Basic Usage
+
+```java
+// Success case
+return Either.right(result);
+
+// Error case
+return Either.left(ResultCodes.OPERATION_FAILED
+    .withDetailedDescription("Specific error details"));
+```
+
+### Checking Results
+
+```java
+Either<ResultCode, FundDto> result = walletClient.getUserFundById(userId, fundId);
+
+if (result.isRight()) {
+    FundDto fund = result.get();
+    // Process success
+} else {
+    ResultCode error = result.getLeft();
+    // Handle error
+}
+```
+
+### Chaining Operations
+
+```java
+// Using map for success transformation
+Either<ResultCode, String> name = walletClient.getUserFundById(userId, fundId)
+    .map(fund -> fund.getName());
+
+// Using flatMap for chaining Either-returning operations
+Either<ResultCode, BigDecimal> balance = walletClient.getUserFundById(userId, fundId)
+    .flatMap(fund -> walletClient.getBalance(fund.getId()));
+```
+
+## ResultCode Pattern
+
+### Defining Result Codes
+
+```java
+public class TransferResultCodes {
+    public static final String TRANSFER_CREATED_CODE = "transfer/transfer_created";
+    public static final ResultCode TRANSFER_CREATED = ResultCode.builder()
+        .code(TRANSFER_CREATED_CODE)
+        .description("Transfer created successfully")
+        .build();
+    
+    public static final String INVALID_TRANSFER_CODE = "transfer/invalid_transfer";
+    public static final ResultCode INVALID_TRANSFER = ResultCode.builder()
+        .code(INVALID_TRANSFER_CODE)
+        .description("Invalid transfer request")
+        .build();
+}
+```
+
+### ResultCode Structure
+
+```java
+@Value
+@Builder
+@With
+public class ResultCode {
+    String code;           // Unique identifier: "module/error_name"
+    String description;    // Human-readable description
+    String detailedDescription;  // Specific error details
+}
+```
+
+### Adding Details
+
+```java
+return Either.left(WalletResultCodes.USER_FUNDS_RETRIEVAL_FAILURE
+    .withDetailedDescription("User not found: " + userId));
+```
+
+## Error Handling in Different Layers
+
+### Integration Clients
+
+```java
+public Either<ResultCode, FundDto> getUserFundById(String userId, String fundId) {
+    try {
+        FundDto resp = restTemplate.getForObject(url, FundDto.class, fundId, userId);
+        if (resp == null) {
+            return Either.left(WalletResultCodes.USER_FUNDS_RETRIEVAL_FAILURE
+                .withDetailedDescription("Null response"));
+        }
+        return Either.right(resp);
+    } catch (HttpStatusCodeException e) {
+        return handleHttpError(e);
+    } catch (ResourceAccessException e) {
+        return Either.left(WalletResultCodes.CONNECTION_FAILURE
+            .withDetailedDescription(e.getMessage()));
+    }
+}
+```
+
+### Services
+
+```java
+public Either<ResultCode, Void> validateTransfer(TransferReq req) {
+    Either<ResultCode, List<FundDto>> fundsResult = walletClient.getUserFunds(req.getUserId());
+    
+    if (fundsResult.isLeft()) {
+        return Either.left(fundsResult.getLeft());
+    }
+    
+    List<FundDto> funds = fundsResult.get();
+    if (!isValidFund(funds, req.getFundId())) {
+        return Either.left(TransferResultCodes.INVALID_FUND_OPTION);
+    }
+    
+    return Either.right(null);
+}
+```
+
+### Task Workers
+
+```java
+protected Either<ResultCode, Void> process(CheckoutCardReq request) {
+    Either<ResultCode, CheckoutCardResp> result = checkoutCardClient.processPayment(request);
+    
+    if (result.isLeft()) {
+        // Log and send error completion
+        commandGateway.send(ConfirmTransferStepCompletion.builder()
+            .id(request.getTransferId())
+            .stepId(request.getStepId())
+            .status(TransferStepStatus.ERROR)
+            .resultCode(result.getLeft().getCode())
+            .resultDescription(result.getLeft().getDescription())
+            .build());
+        return Either.right(null); // Don't propagate error, command handles it
+    }
+    
+    // Process success
+    return Either.right(null);
+}
+```
+
+### Sagas
+
+```java
+Either<ResultCode, Void> errorOrSuccess = queueService.queueTransferOptionSelection(
+    transferId, steps, product);
+
+if (errorOrSuccess.isLeft()) {
+    logger.info("action", "queue_transfer_option_selection_erred",
+        "transfer_id", transferId,
+        "result_code", errorOrSuccess.getLeft().getCode(),
+        "result_description", errorOrSuccess.getLeft().getDescription());
+}
+```
+
+## Logging Errors
+
+### Structured Error Logging
+
+```java
+if (result.isLeft()) {
+    ResultCode error = result.getLeft();
+    logger.warn("action", "operation_failed",
+        "transfer_id", transferId,
+        "step_id", stepId,
+        "result_code", error.getCode(),
+        "result_description", error.getDescription(),
+        "result_detailed_description", error.getDetailedDescription());
+}
+```
+
+## When to Use Exceptions
+
+Exceptions should only be used for:
+1. **Truly exceptional situations**: System failures, configuration errors
+2. **Framework requirements**: When Axon or Spring requires exceptions
+3. **Unrecoverable errors**: Out of memory, stack overflow
+
+```java
+// Exception appropriate here - configuration error
+if (apiUrl == null) {
+    throw new IllegalStateException("API URL not configured");
+}
+```
+
+## Common Patterns
+
+### Early Return on Error
+
+```java
+Either<ResultCode, FundDto> fundResult = walletClient.getUserFundById(userId, fundId);
+if (fundResult.isLeft()) {
+    return Either.left(fundResult.getLeft());
+}
+FundDto fund = fundResult.get();
+// Continue processing
+```
+
+### Aggregating Multiple Results
+
+```java
+List<Either<ResultCode, FundDto>> results = fundIds.stream()
+    .map(id -> walletClient.getUserFundById(userId, id))
+    .collect(Collectors.toList());
+
+Optional<ResultCode> firstError = results.stream()
+    .filter(Either::isLeft)
+    .map(Either::getLeft)
+    .findFirst();
+
+if (firstError.isPresent()) {
+    return Either.left(firstError.get());
+}
+
+List<FundDto> funds = results.stream()
+    .map(Either::get)
+    .collect(Collectors.toList());
+```
+
+## Best Practices
+
+1. **Be specific**: Use specific error codes, not generic ones.
+2. **Include context**: Add detailed descriptions with relevant IDs.
+3. **Log at boundaries**: Log errors when crossing layer boundaries.
+4. **Don't swallow errors**: Always handle or propagate errors.
+5. **Use withDetailedDescription**: Add context without changing the error code.
+
+## Common Pitfalls
+
+1. **Using exceptions for expected errors**: Use Either instead.
+2. **Generic error codes**: Be specific about what failed.
+3. **Missing error logging**: Always log errors with context.
+4. **Ignoring Left values**: Always handle the error case.
+5. **Throwing from Either handlers**: Keep error handling in Either domain.

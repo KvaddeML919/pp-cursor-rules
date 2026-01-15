@@ -1,0 +1,58 @@
+---
+description: Core project standards and high-level guidance for the Payment Platform service.
+globs: ["**/*"]
+alwaysApply: true
+---
+
+## Project Overview
+
+- **Service name**: Payment Platform for MoneyLion.
+- **Primary responsibilities**:
+  - Process money transfers for various MoneyLion products (INSTACASH, LOAN, MEMBERSHIP, ROARMONEY, CRYPTO, WALLET, WOW_MEMBERSHIP, etc.).
+  - Support multiple payment methods: ACH, Debit Card, Credit Card, DDA (Galileo), Crypto, RTP (Real-Time Payments), Apple Pay, Google Pay.
+  - Orchestrate multi-step transfers with automatic failover and reversal capabilities.
+  - Integrate with external payment processors (Wells Fargo, Payliance, Checkout, CyberSource, Galileo, TabaPay, Zero Hash).
+  - Provide callbacks to consuming services upon transfer completion.
+  - Built on **Axon Framework** using Event Sourcing and CQRS patterns.
+
+## How Cursor Should Work in This Repo
+
+- **Safety first**:
+  - Prefer small, incremental changes over large refactors unless explicitly requested.
+  - Preserve existing behavior unless there is a clear bug or explicit requirement to change it.
+  - Maintain backward compatibility of public APIs and callback contracts unless explicitly approved.
+- **Tests & build**:
+  - When changing behavior, suggest or update unit/integration tests under `src/test/java` to cover new logic.
+  - Keep existing test semantics intact unless the current behavior is clearly incorrect.
+  - Use Axon's `AggregateTestFixture` for testing aggregate command handlers.
+- **Style of changes**:
+  - Align with existing patterns in the file or package before introducing new ones.
+  - Prefer reusing existing utilities and services over adding new ones with overlapping responsibilities.
+
+## Layering & Responsibilities (High Level)
+
+- Follow **Event Sourcing** and **CQRS** principles using Axon Framework.
+- See `020_architecture_layers.mdc` for detailed package structure and dependency rules.
+- Key components: **API/Controllers** → **Commands** → **Aggregates** → **Events** → **Sagas** → **Task Workers** → **Projections**
+
+## General Coding Standards (Language-Agnostic)
+
+- **Code clarity**:
+  - Prefer readable, intention-revealing names over short or cryptic ones.
+  - Keep methods focused; avoid very long methods that mix concerns.
+- **Error handling**:
+  - Use `Either<ResultCode, T>` from Vavr for error handling instead of exceptions.
+  - Define explicit `ResultCodes` classes for each component/integration.
+  - Log enough context to debug issues (transferId, stepId, userId, processor) but avoid logging sensitive data.
+- **Logging & tracing**:
+  - Use the custom `Logger` and `LoggerFactory` from `com.moneylion.paymentplatform.common`.
+  - Follow structured logging pattern: `logger.info("action", "action_name", "key1", value1, "key2", value2)`.
+
+## How to Use This File
+
+- Treat these as **default rules** when working anywhere in this repo.
+- If a more specific `.mdc` file applies (for example, for API or task worker code), follow the more specific rule when there is a conflict.
+- When in doubt about architecture or intentions, prefer:
+  1. Following the dominant pattern in the same package.
+  2. Preserving existing behavior and contracts.
+  3. Asking the user for clarification instead of guessing major design changes.

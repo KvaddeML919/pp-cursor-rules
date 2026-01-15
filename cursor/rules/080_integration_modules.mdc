@@ -1,0 +1,218 @@
+---
+description: Integration module patterns for external payment processors
+globs: [
+  "**/wells-fargo-integration/**/*.java",
+  "**/checkout-card-integration/**/*.java",
+  "**/payliance-ach-integration/**/*.java",
+  "**/payliance-card-integration/**/*.java",
+  "**/cyber-source-card-integration/**/*.java",
+  "**/galileo-dda-integration/**/*.java",
+  "**/tabapay-integration/**/*.java",
+  "**/crypto-integration/**/*.java",
+  "**/wallet-integration/**/*.java",
+  "**/user-integration/**/*.java",
+  "**/wealth-investment-integration/**/*.java"
+]
+alwaysApply: false
+---
+
+## Integration Module Overview
+
+Each external service has its own integration module that provides a clean adapter layer. This ensures:
+- Separation of concerns
+- Easy testing with mocks
+- Consistent error handling
+- Processor-specific logic isolation
+
+## Module Structure
+
+```
+{processor}-integration/
+├── pom.xml
+└── src/main/java/com/moneylion/paymentplatform/{processor}/
+    ├── aspect/
+    │   └── {Processor}ClientMockAspect.java  # Hoverfly mocking
+    ├── dto/
+    │   ├── {Processor}Request.java
+    │   └── {Processor}Response.java
+    └── integration/
+        ├── {Processor}Client.java
+        └── {Processor}ResultCodes.java
+```
+
+## Client Pattern
+
+All integration clients follow this pattern:
+
+```java
+public class WalletClient {
+    private final Logger logger = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
+    private final RestTemplate restTemplate;
+    private final ObjectMapper objectMapper;
+    
+    public WalletClient(String apiUrl, RestTemplate restTemplate) {
+        this.restTemplate = restTemplate;
+        this.restTemplate.setUriTemplateHandler(new DefaultUriBuilderFactory(apiUrl));
+        // Extract ObjectMapper from RestTemplate
+    }
+    
+    public Either<ResultCode, List<FundDto>> getUserFunds(String userId) {
+        String externalApiName = "wallet_get_user_funds";
+        logger.info("action", "external_api_request_logged",
+            "external_api_name", externalApiName,
+            "user_id", userId);
+        
+        try {
+            FundListResp resp = restTemplate.getForObject(url, FundListResp.class, userId);
+            return Either.right(resp.getFunds());
+        } catch (HttpStatusCodeException e) {
+            return handleHttpError(e, externalApiName);
+        } catch (ResourceAccessException e) {
+            return Either.left(WalletResultCodes.CONNECTION_FAILURE
+                .withDetailedDescription(e.getMessage()));
+        }
+    }
+}
+```
+
+## Error Handling Pattern
+
+### ResultCodes Class
+
+```java
+public class WalletResultCodes {
+    public static final ResultCode USER_FUNDS_RETRIEVAL_FAILURE = ResultCode.builder()
+        .code("wallet/user_funds_retrieval_failure")
+        .description("Unable to retrieve user funds")
+        .build();
+    
+    public static final ResultCode CONNECTION_FAILURE = ResultCode.builder()
+        .code("wallet/connection_failure")
+        .description("Unable to connect to Wallet service")
+        .build();
+}
+```
+
+### HTTP Error Handling
+
+```java
+private Either<ResultCode, GenericError> getError(HttpStatusCodeException e) {
+    try {
+        return Either.right(objectMapper.readValue(
+            e.getResponseBodyAsString(), GenericError.class));
+    } catch (Exception ex) {
+        return Either.left(ResultCodes.ERROR_PARSING_FAILURE
+            .withDetailedDescription(ex.getMessage()));
+    }
+}
+
+private <T> Either<ResultCode, T> handleHttpError(
+        HttpStatusCodeException e, String apiName) {
+    return getError(e).flatMap(error -> {
+        logErrorResponse(apiName, e.getStatusCode().toString(), error);
+        return Either.left(ResultCodes.API_FAILURE
+            .withDetailedDescription("%s : %s".formatted(
+                error.getCode(), error.getMessage())));
+    });
+}
+```
+
+## Logging Pattern
+
+### Request Logging
+```java
+logger.info("action", "external_api_request_logged",
+    "external_api_name", externalApiName,
+    "user_id", userId,
+    "fund_id", fundId);
+```
+
+### Error Response Logging
+```java
+private void logErrorResponse(String externalApiName,
+                              String httpStatusCode,
+                              GenericError genericError) {
+    logger.warn("action", "external_api_error_response_logged",
+        "external_api_name", externalApiName,
+        "http_status_code", httpStatusCode,
+        "request_id", genericError.getRequestId(),
+        "code", genericError.getCode(),
+        "message", genericError.getMessage());
+}
+```
+
+## Mock Aspect Pattern
+
+For Hoverfly testing support:
+
+```java
+@Aspect
+@Component
+@Profile("hoverfly")
+public class WalletClientMockAspect {
+    
+    @Around("execution(* com.moneylion.paymentplatform.wallet.integration.WalletClient.*(..))")
+    public Object mockWalletClient(ProceedingJoinPoint joinPoint) throws Throwable {
+        // Return mock responses based on scenario
+        Optional<ScenarioId> scenarioId = extractScenarioId(joinPoint);
+        if (scenarioId.isPresent()) {
+            return getMockResponse(scenarioId.get(), joinPoint.getSignature().getName());
+        }
+        return joinPoint.proceed();
+    }
+}
+```
+
+## Processor-Specific Patterns
+
+### Card Processors (Checkout, CyberSource, Payliance Card)
+- Payment authorization
+- Capture
+- Void
+- Refund/Reversal
+
+### ACH Processors (Wells Fargo, Payliance ACH)
+- NACHA file generation
+- SFTP file transfer
+- Return file processing
+
+### Internal Processors (Galileo DDA, Wealth)
+- Account-to-account transfers
+- Balance inquiries
+- Fee processing
+
+### Wallet Service
+- Fund option retrieval
+- Balance queries
+- Processor health checks
+
+### User Service
+- User information retrieval
+- Email lookups
+
+## Best Practices
+
+1. **Return Either**: Always return `Either<ResultCode, T>`, never throw exceptions for expected errors.
+2. **Log API calls**: Log entry and exit for all external API calls.
+3. **Mask sensitive data**: Never log full account numbers or credentials.
+4. **Handle timeouts**: Configure appropriate timeouts for RestTemplate.
+5. **Use ResultCodes**: Define explicit result codes for all error scenarios.
+6. **Support mocking**: Include mock aspects for Hoverfly testing.
+
+## Common Pitfalls
+
+1. **Throwing exceptions**: Use Either for error handling, not exceptions.
+2. **Missing error codes**: Define result codes for all error scenarios.
+3. **Logging sensitive data**: Always mask PII and financial data.
+4. **Hardcoded URLs**: Use configuration for base URLs.
+5. **Missing timeout configuration**: Always configure connection and read timeouts.
+
+## Adding a New Integration
+
+1. Create new Maven module: `{processor}-integration/`
+2. Define DTOs in `dto/` package
+3. Create client class in `integration/` package
+4. Define result codes in `{Processor}ResultCodes`
+5. Add mock aspect for Hoverfly support
+6. Configure RestTemplate bean in transfer module
+7. Add dependency in transfer module's `pom.xml`

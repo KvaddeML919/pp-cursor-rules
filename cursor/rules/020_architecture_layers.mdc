@@ -1,0 +1,122 @@
+---
+description: Layering rules and allowed dependencies between packages in Payment Platform.
+globs: ["**/src/main/java/com/moneylion/paymentplatform/**/*.java"]
+alwaysApply: false
+---
+
+## Package Roles
+
+### Transfer Module (`transfer/`)
+
+- **API layer**:
+  - Packages: `api.transfer.controller`, `api.transfer.dto`, `api.transferauthorization.*`, `api.webhook.*`.
+  - Responsibilities:
+    - Define HTTP endpoints and request/response DTOs.
+    - Perform input validation and basic parameter mapping.
+    - Send commands via `CommandGateway`; do not directly access aggregates or sagas.
+
+- **Command layer**:
+  - Package: `command.*`.
+  - Responsibilities:
+    - Define command objects (e.g., `CreateTransfer`, `ConfirmTransferStepCompletion`).
+    - Commands are immutable value objects that trigger state changes.
+
+- **Aggregate layer**:
+  - Package: `aggregate.*`.
+  - Responsibilities:
+    - Handle commands via `@CommandHandler` methods.
+    - Emit events via `apply()` to record state changes.
+    - **Never make external calls from aggregates**.
+
+- **Event layer**:
+  - Package: `event.*`.
+  - Responsibilities:
+    - Define event objects (e.g., `TransferCreated`, `TransferStepCompletionConfirmed`).
+    - Events are immutable records of what happened.
+
+- **Saga layer**:
+  - Package: `saga.*`.
+  - Responsibilities:
+    - Orchestrate long-running transfer workflows.
+    - React to events via `@SagaEventHandler` methods.
+    - Send commands and queue messages to task workers.
+    - Handle failover and reversal logic.
+
+- **Task Worker layer**:
+  - Package: `task.*` (organized by processor: `wellsfargo`, `payliance`, `galileo`, `checkoutcard`, etc.).
+  - Responsibilities:
+    - Process SQS messages for specific payment operations.
+    - Call integration clients to interact with external processors.
+    - Send commands back to aggregates to confirm step completion.
+
+- **Projection layer**:
+  - Package: `projection.*`, `repository.*`.
+  - Responsibilities:
+    - Build read models from events.
+    - Provide query capabilities for transfer status.
+
+- **Service layer**:
+  - Package: `service.*`.
+  - Responsibilities:
+    - Provide shared business logic (queue service, validation, routing).
+    - Coordinate between components without owning transfer state.
+
+### Integration Modules
+
+- **Pattern**: Each external processor has its own module (e.g., `wells-fargo-integration`, `checkout-card-integration`).
+- **Responsibilities**:
+  - Pure adapters to external APIs.
+  - Define DTOs for processor-specific requests/responses.
+  - Return `Either<ResultCode, T>` for all operations.
+  - Define `ResultCodes` for processor-specific errors.
+
+### Common Module (`common/`)
+
+- **Responsibilities**:
+  - Shared utilities (`Logger`, `LoggerFactory`, `DateTimeUtils`, `MaskUtils`).
+  - Base DTOs (`MessageRequest`, `ResultCode`).
+  - Cross-cutting concerns.
+
+## Allowed Dependencies (Guidelines)
+
+- **API layer may depend on**:
+  - DTOs in `api.*.dto.*`.
+  - Commands in `command.*`.
+  - `CommandGateway` from Axon.
+  - Services in `service.*`.
+  - Common utilities.
+
+- **Aggregate layer may depend on**:
+  - Commands and Events.
+  - Domain constants and value objects.
+  - **Must NOT depend on**: External integrations, services, repositories.
+
+- **Saga layer may depend on**:
+  - Commands and Events.
+  - Services (queue service, routing service).
+  - Integration clients (via service layer).
+  - Common utilities.
+
+- **Task Worker layer may depend on**:
+  - Integration modules (processor clients).
+  - Commands (to send completion confirmations).
+  - `CommandGateway`.
+  - Common utilities.
+
+- **Integration modules should NOT depend on**:
+  - Transfer module internals.
+  - Other integration modules.
+  - Axon-specific types.
+
+## Cursor Guidance
+
+- When adding a new class:
+  - Place it in the package that matches its role.
+  - Respect these dependency directions; avoid creating cycles.
+- When modifying an existing class:
+  - Prefer keeping the current layering intact.
+  - Do not move logic across layers without an explicit request.
+- When adding a new processor:
+  - Create a new integration module.
+  - Add task workers in `task/{processor}/`.
+  - Update processor routing configuration.

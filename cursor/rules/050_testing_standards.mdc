@@ -1,0 +1,197 @@
+---
+description: Testing standards and best practices for the Payment Platform service
+globs: [
+  "**/src/test/java/com/moneylion/paymentplatform/**/*.java",
+  "**/src/main/java/com/moneylion/paymentplatform/**/*.java"
+]
+alwaysApply: false
+---
+
+## Testing Philosophy
+
+- **Test behavior, not implementation**: Focus on what the code does, not how it does it.
+- **Fast feedback**: Prefer fast unit tests over slow integration tests where possible.
+- **Maintainable tests**: Tests should be easy to read and understand; they serve as documentation.
+- **No flaky tests**: Tests must be deterministic and reliable.
+
+## Test Structure & Organization
+
+### Directory Structure
+
+- Unit tests: `src/test/java/com/moneylion/paymentplatform/` (mirror production structure)
+- Test resources: `src/test/resources/`
+
+### Naming Conventions
+
+- **Test classes**: `{ClassUnderTest}Test.java`
+  - Example: `TransferSaga.java` → `TransferSagaTest.java`
+- **Test methods**: Use descriptive names that explain the scenario
+  - Pattern: `methodName_scenario_expectedBehavior`
+  - Example: `on_transferCreated_shouldQueueTransferOptionSelection`
+  - Example: `createTransfer_withInvalidRequest_shouldReturnBadRequest`
+
+## Test Types & Scope
+
+### Unit Tests (Preferred)
+
+- **Scope**: Single class in isolation
+- **Dependencies**: Mock all external dependencies
+- **Speed**: Fast (< 100ms per test)
+- **When to use**:
+  - Service layer logic
+  - Utility classes
+  - Integration clients
+  - Task workers
+
+### Aggregate Tests
+
+Use Axon's `AggregateTestFixture` for testing aggregates:
+
+```java
+@Test
+void createTransfer_shouldEmitTransferCreatedEvent() {
+    fixture.givenNoPriorActivity()
+        .when(CreateTransfer.builder()
+            .id(transferId)
+            .steps(steps)
+            .product(Product.INSTACASH)
+            .build())
+        .expectEvents(TransferCreated.builder()
+            .id(transferId)
+            .steps(stepsWithIds)
+            .product(Product.INSTACASH)
+            .build());
+}
+```
+
+### Saga Tests
+
+Use Axon's saga test fixtures:
+
+```java
+@Test
+void on_transferCreated_shouldQueueTransferOptionSelection() {
+    fixture.givenAggregate(transferId)
+        .published(TransferCreated.builder()
+            .id(transferId)
+            .steps(steps)
+            .build())
+        .whenTimeElapses(Duration.ofSeconds(1))
+        .expectDispatchedCommands(/* expected commands */);
+}
+```
+
+### Integration Tests
+
+- **Scope**: Multiple components working together
+- **Dependencies**: Use Hoverfly for API mocking
+- **Speed**: Slower (acceptable for critical paths)
+- **Naming**: `*IntegrationTest.java` (excluded from `mvn test`, run with `mvn verify`)
+
+## Mocking & Test Doubles
+
+### Mockito Best Practices
+
+1. **Use `@ExtendWith(MockitoExtension.class)`** for JUnit 5
+2. **Prefer `@Mock` and `@InjectMocks`** over manual mock creation
+3. **Use `when().thenReturn()` for stubbing**:
+   ```java
+   when(walletClient.getUserFunds(userId)).thenReturn(Either.right(funds));
+   ```
+4. **Use `verify()` for behavior verification**:
+   ```java
+   verify(commandGateway).send(any(ConfirmTransferStepCompletion.class));
+   ```
+
+### What to Mock
+
+- **Always mock**:
+  - External HTTP clients (WalletClient, processor clients)
+  - `CommandGateway` (in saga and task worker tests)
+  - `TransferQueueService` (in saga tests)
+  - Time-dependent operations
+
+- **Never mock**:
+  - Value objects and DTOs
+  - `ResultCode` instances
+  - The class under test
+
+## Testing Either/Vavr Patterns
+
+```java
+@Test
+void getUserFunds_whenSuccessful_shouldReturnFunds() {
+    Either<ResultCode, List<FundDto>> result = walletClient.getUserFunds(userId);
+    
+    assertThat(result.isRight()).isTrue();
+    assertThat(result.get()).hasSize(2);
+}
+
+@Test
+void getUserFunds_whenError_shouldReturnResultCode() {
+    Either<ResultCode, List<FundDto>> result = walletClient.getUserFunds(invalidUserId);
+    
+    assertThat(result.isLeft()).isTrue();
+    assertThat(result.getLeft().getCode()).isEqualTo("wallet/user_funds_retrieval_failure");
+}
+```
+
+## Test Data Management
+
+### Synthetic Data
+
+- **Never use production PII** in tests
+- Create realistic but fake data:
+  - Transfer IDs: Use UUIDs like `"f65d8c91-26c6-436d-a6a4-82556c8e0ae8"`
+  - User IDs: Use MongoDB-style IDs like `"60955c8a01a04a2e4f19cc51"`
+  - Fund IDs: Use numeric strings like `"213091"`
+  - Amounts: Use realistic values like `BigDecimal.valueOf(100.50)`
+
+### Test Fixtures & Builders
+
+```java
+TransferStep step = TransferStep.builder()
+    .id(UUID.randomUUID().toString())
+    .processorType(ProcessorType.ACH)
+    .amount(BigDecimal.valueOf(100))
+    .sourceFundOptionUserId(userId)
+    .destinationFundOptionUserId("moneylion")
+    .transferOptions(List.of(transferOption))
+    .build();
+```
+
+## Hoverfly for API Simulation
+
+- Use `@Profile("hoverfly")` for simulation mode
+- Define mock responses for external APIs
+- Test error scenarios (timeouts, 4xx, 5xx responses)
+
+## Coverage Guidelines
+
+- **Target**: 80%+ line coverage for service and task worker layers
+- **Focus on**:
+  - Business logic paths
+  - Error handling and edge cases
+  - Failover scenarios
+  - Reversal logic
+- **Don't obsess over**:
+  - DTOs and simple getters/setters (Lombok-generated)
+  - Configuration classes
+  - Event upcasters
+
+## Running Tests
+
+- **All tests**: `mvn test`
+- **Including integration tests**: `mvn verify`
+- **Single test class**: `mvn test -Dtest=TransferSagaTest`
+- **With coverage**: `mvn test jacoco:report` (report in `target/site/jacoco/`)
+
+## Common Testing Anti-Patterns to Avoid
+
+1. **Testing implementation details**: Don't test private methods directly
+2. **Brittle tests**: Avoid over-specifying mock interactions
+3. **Test interdependence**: Each test should set up its own data
+4. **Ignoring test failures**: Fix or remove failing tests immediately
+5. **Copy-paste tests**: Extract common setup to helper methods
+6. **Magic numbers**: Use named constants for test data
+7. **Testing Axon Framework**: Don't test framework behavior

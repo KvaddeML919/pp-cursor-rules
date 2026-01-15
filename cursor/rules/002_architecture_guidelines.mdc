@@ -1,0 +1,50 @@
+---
+description: SOLID principles and Clean Architecture applied to Payment Platform
+globs: ["**/*.java"]
+alwaysApply: true
+---
+
+# SOLID Principles Applied to Payment Platform
+
+Apply **SOLID** principles and propose **incremental** improvements (no wholesale rewrites).
+
+# Guidelines
+
+1. When implementing or refactoring code, preserve the current **layer boundaries** (aggregate, saga, task worker, projection, integration).
+2. Suggest and implement improvements that align with **Event Sourcing** and **CQRS**:
+   - **Aggregates** handle commands and emit events; no external calls in aggregates.
+   - **Sagas** orchestrate long-running processes across aggregates and external services.
+   - **Task Workers** process SQS messages and interact with external payment processors.
+   - **Projections** build read models from events.
+   - **Integration modules** are pure adapters to external services.
+3. When proposing new structures or refactors, explain **how** they improve adherence to the architecture without disrupting existing functionality.
+4. Use **descriptive class and method names**, minimal side effects, and consistent error handling.
+5. Favor **constructor injection**, **immutability**, and **composition** over inheritance.
+6. Avoid leaking implementation details across layers (no passing Axon-specific types to external integrations).
+
+# SOLID, Applied to Payment Platform Layers
+
+## S — Single Responsibility
+- **Aggregates**: Track transfer state and enforce business invariants only.
+- **Sagas**: Orchestrate transfer workflow, handle failover logic.
+- **Task Workers**: Execute single processor operations (submit, poll, reversal).
+- **Integrations**: Pure HTTP/API adapters to external services.
+
+## O — Open/Closed
+- Add new processors by implementing new task workers and integration modules.
+- Use processor routing configuration instead of editing stable code.
+- Use Spring profiles (`api`, `instantTasks`, `delayTasks`, `dlqTasks`) for variant behaviors.
+
+## L — Liskov Substitution
+- All task workers should honor the `TaskWorker` base contract.
+- Integration clients should return `Either<ResultCode, T>` consistently.
+
+## I — Interface Segregation
+- Keep integration clients focused on specific operations.
+- Define small, role-focused DTOs for each processor's request/response.
+- Do not expose framework types (e.g., `CommandGateway`) outside the transfer module.
+
+## D — Dependency Inversion
+- Core transfer logic depends on **abstractions** (integration interfaces), not concrete HTTP clients.
+- Integration modules depend on common DTOs and are wired in configuration.
+- Use `@Qualifier` annotations for processor-specific beans.

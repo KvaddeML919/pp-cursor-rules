@@ -1,0 +1,45 @@
+---
+description: Java and Spring coding conventions for the Payment Platform service.
+globs: ["**/src/main/java/**/*.java", "**/src/test/java/**/*.java"]
+alwaysApply: false
+---
+
+## Java & Spring Conventions
+
+- **Language level & style**:
+  - Use Java 17 constructs in line with existing code (streams, `var` only where it improves readability, records for DTOs where appropriate).
+  - Prefer meaningful method and variable names; avoid abbreviations unless they are domain-standard (e.g., `ACH`, `DDA`, `RTP`).
+- **Annotations & stereotypes**:
+  - Use `@RestController` only in `com.moneylion.paymentplatform.transfer.api.*.controller`.
+  - Use `@Service` for business/service classes, `@Component` for generic beans.
+  - Use `@Aggregate` for Axon aggregates, `@Saga` for Axon sagas.
+  - Use `@Profile` annotations to control component activation (`api`, `instantTasks`, `delayTasks`, `dlqTasks`, `hoverfly`).
+- **Lombok usage**:
+  - Prefer Lombok annotations (`@Builder`, `@Data`, `@Value`, `@With`, `@AllArgsConstructor`) consistent with nearby classes.
+  - Use `@Value` for immutable DTOs, `@Data` for mutable ones (like saga state).
+  - Do not mix Lombok-generated and manually-written getters/setters in the same class unless necessary.
+- **Nullability & collections**:
+  - Avoid returning `null` collections; return empty collections or `Optional<>` instead.
+  - Use `@Nullable` from Jakarta for nullable parameters.
+  - Validate public method inputs at the API/controller boundary.
+- **Logging**:
+  - Use the custom `Logger` from `com.moneylion.paymentplatform.common.LoggerFactory`.
+  - Follow structured logging: `logger.info("action", "action_name", "transfer_id", transferId, ...)`.
+  - Do not log secrets, raw credentials, or full PII; mask sensitive fields.
+- **Testing**:
+  - For new behavior, add or extend tests under `src/test/java/com/moneylion/paymentplatform/...`.
+  - Use Axon's `AggregateTestFixture` for aggregate tests.
+  - Use Mockito for mocking external dependencies.
+
+## Spring-Specific Guidelines
+
+- **Configuration & properties**:
+  - Use existing property files (`application.properties`, environment-specific variants) for configuration.
+  - Avoid hard-coded URLs, credentials, or processor-specific values.
+  - Use `@Value` annotations for injecting configuration.
+- **Exception handling**:
+  - Prefer `Either<ResultCode, T>` over exceptions for expected error conditions.
+  - Use exceptions only for truly exceptional/unexpected situations.
+- **Validation**:
+  - Use Bean Validation (`@NotNull`, `@NotBlank`, `@Min`, `@Max`) on API DTOs and controller method parameters.
+  - Use custom validators (like `@ValidDate`) for domain-specific validation.

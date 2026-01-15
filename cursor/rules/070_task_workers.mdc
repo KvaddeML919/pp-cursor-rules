@@ -1,0 +1,216 @@
+---
+description: Task Worker patterns and conventions for Payment Platform
+globs: [
+  "**/src/main/java/com/moneylion/paymentplatform/transfer/task/**/*.java"
+]
+alwaysApply: false
+---
+
+## Task Worker Overview
+
+Task workers process SQS messages to execute payment operations with external processors. They follow a template design pattern for consistency.
+
+### Key Components
+
+- **Base class**: `TaskWorker` - defines the template for processing
+- **Processor-specific workers**: Organized by processor in `task/{processor}/`
+- **Message DTOs**: Request objects extending `MessageRequest`
+
+## Task Worker Categories
+
+### Instant Tasks (`@Profile("instantTasks")`)
+- Real-time payment processing
+- Card payments, instant transfers
+- Low latency requirements
+
+### Delay Tasks (`@Profile("delayTasks")`)
+- Scheduled/batch operations
+- ACH file processing
+- Polling for status updates
+
+### DLQ Tasks (`@Profile("dlqTasks")`)
+- Dead letter queue processing
+- Retry failed messages
+- Error investigation
+
+## Template Design Pattern
+
+All task workers follow this pattern:
+
+```java
+@Component
+@Profile("instantTasks")
+public class CheckoutCardTask extends TaskWorker<CheckoutCardReq> {
+    
+    private final CheckoutCardClient checkoutCardClient;
+    private final CommandGateway commandGateway;
+    
+    @Override
+    protected Either<ResultCode, Void> process(CheckoutCardReq request) {
+        // 1. Extract data from request
+        String transferId = request.getTransferId();
+        String stepId = request.getStepId();
+        
+        // 2. Call external processor
+        Either<ResultCode, CheckoutCardResp> result = checkoutCardClient.processPayment(request);
+        
+        // 3. Handle response
+        if (result.isLeft()) {
+            return handleError(result.getLeft(), request);
+        }
+        
+        // 4. Send command to confirm completion
+        commandGateway.send(ConfirmTransferStepCompletion.builder()
+            .id(transferId)
+            .stepId(stepId)
+            .status(TransferStepStatus.SETTLED)
+            .build());
+        
+        return Either.right(null);
+    }
+}
+```
+
+## Message Request Pattern
+
+```java
+@Value
+@Builder
+public class CheckoutCardReq extends MessageRequest {
+    String transferId;
+    String stepId;
+    String userId;
+    BigDecimal amount;
+    String sourceFundOptionId;
+    String destinationFundOptionId;
+    // Processor-specific fields
+}
+```
+
+## Processor-Specific Task Workers
+
+### Card Processors
+- `CheckoutCardTask`, `CheckoutCardResponseTask`, `CheckoutCardReversalTask`
+- `CyberSourceCardTask`, `CyberSourceCardResponseTask`
+- `PaylianceCardTask`
+- `WellsFargoCardTask`
+- `TabapayCardTask`
+
+### ACH Processors
+- `WellsFargoAchOriginationTask` - Generate ACH files
+- `WellsFargoAchDownloadTask` - Download return files
+- `PaylianceAchTask`
+
+### Internal Processors
+- `GalileoDdaTask` - DDA transfers
+- `WealthTask` - Investment transfers
+- `CryptoTask` - Cryptocurrency operations
+
+### Callback Tasks
+- `CallbackTask` - Send completion callbacks
+- `ReversalCallbackTask` - Send reversal callbacks
+
+## Error Handling Pattern
+
+```java
+private Either<ResultCode, Void> handleError(ResultCode error, CheckoutCardReq request) {
+    logger.warn("action", "checkout_card_processing_failed",
+        "transfer_id", request.getTransferId(),
+        "step_id", request.getStepId(),
+        "result_code", error.getCode(),
+        "result_description", error.getDescription());
+    
+    commandGateway.send(ConfirmTransferStepCompletion.builder()
+        .id(request.getTransferId())
+        .stepId(request.getStepId())
+        .status(TransferStepStatus.ERROR)
+        .resultCode(error.getCode())
+        .resultDescription(error.getDescription())
+        .build());
+    
+    return Either.right(null); // Don't re-throw, command handles the error
+}
+```
+
+## DLQ Task Pattern
+
+```java
+@Component
+@Profile("dlqTasks")
+public class CheckoutCardDlqTask extends TaskWorker<CheckoutCardReq> {
+    
+    @Override
+    protected Either<ResultCode, Void> process(CheckoutCardReq request) {
+        // Log the failed message
+        logger.error("action", "dlq_message_received",
+            "transfer_id", request.getTransferId(),
+            "step_id", request.getStepId());
+        
+        // Optionally retry or mark as failed
+        // ...
+        
+        return Either.right(null);
+    }
+}
+```
+
+## ACH File Processing Pattern
+
+### Origination (Upload)
+```java
+@Component
+@Profile("delayTasks")
+public class WellsFargoAchOriginationTask extends AchOriginationFileUploadTaskWorker {
+    
+    @Override
+    protected Either<ResultCode, Void> generateAndUploadFile(AchOriginationReq request) {
+        // 1. Generate NACHA file
+        // 2. Upload via SFTP
+        // 3. Confirm pre-submission
+        return Either.right(null);
+    }
+}
+```
+
+### Return Processing (Download)
+```java
+@Component
+@Profile("delayTasks")
+public class WellsFargoAchDownloadTask extends AchDownloadTaskWorker {
+    
+    @Override
+    protected Either<ResultCode, Void> downloadAndProcessFile() {
+        // 1. Download return files via SFTP
+        // 2. Parse NACHA return format
+        // 3. Update transfer step status
+        return Either.right(null);
+    }
+}
+```
+
+## Best Practices
+
+1. **Single responsibility**: Each task worker handles one operation type.
+2. **Idempotency**: Task workers should be idempotent for retry safety.
+3. **Logging**: Log at entry, exit, and error points with transfer context.
+4. **Error handling**: Always send completion command, even on error.
+5. **Timeout handling**: Handle processor timeouts gracefully.
+6. **Raw data storage**: Store raw request/response for debugging.
+
+## Common Pitfalls
+
+1. **Not handling all error cases**: Ensure all paths send completion commands.
+2. **Blocking operations**: Avoid long-running operations without timeouts.
+3. **Missing DLQ handler**: Always have a DLQ task for each instant task.
+4. **Logging sensitive data**: Use `MaskUtils` for sensitive fields.
+5. **Not using profiles**: Ensure correct profile annotations.
+
+## Adding a New Task Worker
+
+1. Create the task class in `task/{processor}/`
+2. Extend `TaskWorker<YourRequestType>`
+3. Add appropriate `@Profile` annotation
+4. Implement the `process` method
+5. Create corresponding DLQ task
+6. Add result codes in `{Processor}TaskResultCodes`
+7. Update queue service to route messages

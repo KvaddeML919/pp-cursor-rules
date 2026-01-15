@@ -1,0 +1,123 @@
+---
+description: Security, PII handling, and sensitive data protection rules for Payment Platform
+globs: [
+  "**/src/main/java/com/moneylion/paymentplatform/**/*.java",
+  "**/src/test/java/com/moneylion/paymentplatform/**/*.java"
+]
+alwaysApply: false
+---
+
+## Security & PII Handling
+
+### Sensitive Data Classification
+
+- **PII (Personally Identifiable Information)**:
+  - Names, addresses, phone numbers, email addresses
+  - User IDs in combination with financial data
+- **Financial Data**:
+  - Full account numbers, routing numbers
+  - Card numbers (PAN), CVV, expiration dates
+  - Transaction amounts and balances
+- **Credentials & Secrets**:
+  - API keys, tokens, client secrets for processors
+  - Database credentials, encryption keys
+  - SFTP credentials for ACH file transfers
+
+### Data Protection Rules
+
+1. **Encryption in Transit**:
+   - All external API calls must use HTTPS/TLS.
+   - Use secure RestTemplate configurations for processor integrations.
+   - SFTP connections for ACH files must use secure key-based authentication.
+
+2. **Secrets Management**:
+   - Never hard-code credentials, API keys, or secrets in source code.
+   - Use AWS Secrets Manager via `SecretsManagerKeys` constants.
+   - Store configuration in `application.properties` with references to secret names, not actual values.
+
+3. **Logging & Observability**:
+   - **NEVER log**:
+     - Full account numbers (mask to last 4 digits using `MaskUtils`)
+     - Routing numbers
+     - Card numbers, CVV, expiration dates
+     - Raw credentials or API keys
+     - Full request/response bodies from processors
+   - **Safe to log**:
+     - Transfer IDs, step IDs
+     - User IDs (without associated PII)
+     - Processor names
+     - Error codes and sanitized error messages
+     - Fund option IDs (internal identifiers)
+   - Use `MaskUtils` for consistent masking patterns.
+   - Use structured logging with action names for traceability.
+
+4. **Raw Request/Response Storage**:
+   - Store `rawRequest` and `rawResponse` in database for debugging.
+   - Ensure PII is masked before storage.
+   - Limit access to raw data fields.
+
+### Card Data Handling (PCI DSS)
+
+- **Never store**:
+  - Full card numbers in Payment Platform database.
+  - CVV codes.
+- **Tokenization**:
+  - Use processor-provided tokens for card operations.
+  - Reference cards via `fundOptionId` from Wallet service.
+- **Card metadata**:
+  - Card BIN, last 4 digits, scheme, and local schemes are safe to use.
+
+### ACH Data Handling
+
+- **NACHA file generation**:
+  - Use the `nacha` module for file formatting.
+  - Ensure proper masking in logs during file generation.
+  - Secure SFTP transfer for ACH files.
+- **Return code handling**:
+  - `AchReturnCode` and `AchHardReturnCodes` define return scenarios.
+  - Log return codes, not full account details.
+
+### API Security
+
+1. **Input Validation**:
+   - Validate all inputs at the API boundary using Bean Validation.
+   - Sanitize inputs to prevent injection attacks.
+   - Validate fund option IDs and user IDs before processing.
+
+2. **Backdoor/Testing Headers**:
+   - `X-Backdoor-Scenario-Id` header is for testing only.
+   - Disabled in production environment.
+   - Use `BackDoorUtils` for scenario handling.
+
+3. **Callback Security**:
+   - Validate callback URLs before sending.
+   - Use HTTPS for all callbacks.
+   - Retry failed callbacks with exponential backoff.
+
+### Compliance & Audit
+
+1. **Audit Trail**:
+   - Event sourcing provides complete audit trail via Axon event store.
+   - All state changes are captured as events.
+   - Use `transferId` and `stepId` for tracking operations.
+
+2. **Data Retention**:
+   - Follow retention policies for financial data.
+   - Event store maintains complete history.
+   - Projections can be rebuilt from events.
+
+3. **Testing with Sensitive Data**:
+   - Never use production PII in tests.
+   - Use Hoverfly profile for API simulations.
+   - Use synthetic/mock data in unit and integration tests.
+
+### Code Review Checklist
+
+When reviewing code involving sensitive data, verify:
+- [ ] No credentials or secrets hard-coded
+- [ ] Logging does not expose PII or financial data
+- [ ] `MaskUtils` used for sensitive field logging
+- [ ] Input validation is present at API boundaries
+- [ ] Proper error handling without leaking sensitive details
+- [ ] Card data handling follows PCI DSS guidelines
+- [ ] ACH data properly secured during file generation
